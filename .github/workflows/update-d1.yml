@@ -1,0 +1,57 @@
+name: Atualizar D1 com novo release
+
+on:
+  release:
+    types: [published]
+
+jobs:
+  update-d1:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Obter dados do release
+        id: release
+        run: |
+          TAG="${{ github.event.release.tag_name }}"
+          echo "tag=$TAG" >> $GITHUB_OUTPUT
+          echo "Versão do release: $TAG"
+
+      - name: Baixar wrangler
+        run: |
+          npm install -g wrangler@latest
+
+      - name: Autenticar no Cloudflare
+        run: |
+          wrangler login --api-token ${{ secrets.CLOUDFLARE_API_TOKEN }} --local
+
+      - name: Atualizar app_releases no D1
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: |
+          TAG="${{ steps.release.outputs.tag }}"
+          VERSION="${TAG#v}"
+          BUILD="${{ github.event.release.id }}"
+
+          # URLs dos 3 APKs
+          ASSETS_JSON=$(curl -s -H "Authorization: token ${{ secrets.RELEASES_TOKEN }}" \
+            "https://api.github.com/repos/junin275/low-iptv-releases/releases/tags/$TAG")
+
+          ARM64=$(echo "$ASSETS_JSON" | jq -r '.assets[] | select(.name | endswith("arm64-v8a.apk")) | .browser_download_url')
+          ARMV7=$(echo "$ASSETS_JSON" | jq -r '.assets[] | select(.name | endswith("armeabi-v7a.apk")) | .browser_download_url')
+          X86=$(echo "$ASSETS_JSON" | jq -r '.assets[] | select(.name | endswith("x86_64.apk")) | .browser_download_url')
+
+          echo "Versão: $VERSION"
+          echo "Build: $BUILD"
+          echo "ARM64: $ARM64"
+          echo "ARMV7: $ARMV7"
+          echo "X86: $X86"
+
+          # Marca releases anteriores como inativos
+          npx wrangler d1 execute low-iptv-license --remote --command \
+            "UPDATE app_releases SET active = 0;" > /dev/null 2>&1 || true
+
+          # Insere ou atualiza o release atual
+          npx wrangler d1 execute low-iptv-license --remote --command \
+            "INSERT OR REPLACE INTO app_releases (id, version, build, active, apk_arm64, apk_armv7, apk_x86_64, updated_at) \
+             VALUES (1, '$VERSION', $BUILD, 1, '$ARM64', '$ARMV7', '$X86', strftime('%s','now'));" > /dev/null 2>&1
+
+          echo "D1 atualizado com sucesso para $TAG"
